@@ -1,6 +1,6 @@
 package io.geph.android.tun2socks
 
-import android.util.Log
+import io.geph.android.SafeLog as Log
 
 object Tun2SocksJni {
     init {

@@ -1,16 +1,22 @@
-function getRandomName() {
-  return "__callback" + Math.round(Math.random() * 100000000);
-}
-
-async function callRpc(verb, args) {
-  const prom = new Promise((resolve, reject) => {
-    const some_random_name = getRandomName();
-    window[some_random_name] = [resolve, reject];
-    window.Android.callRpc(verb, JSON.stringify(args), some_random_name);
+(() => {
+let nextRequest = 0;
+const pending = new Map();
+window.__nativeReply = (id, ok, payload) => {
+  const callback = pending.get(id);
+  if (!callback) return;
+  pending.delete(id);
+  clearTimeout(callback.timer);
+  if (ok) {
+    try { callback.resolve(JSON.parse(payload)); } catch { callback.reject(new Error("Invalid native response")); }
+  } else callback.reject(new Error(payload));
+};
+function callRpc(verb, args) {
+  return new Promise((resolve, reject) => {
+    const id = String(++nextRequest);
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error("Native operation timed out")); }, 120000);
+    pending.set(id, {resolve, reject, timer});
+    window.Android.callRpc(verb, JSON.stringify(args), id);
   });
-  console.log("about to send out");
-  let res = JSON.parse(await prom);
-  return res;
 }
 
 window["NATIVE_GATE"] = {
@@ -77,7 +83,6 @@ window["NATIVE_GATE"] = {
 
   async pay_invoice(id, method) {
     try {
-      console.log(`Going to pay invoice ${id} with method ${method}`);
       // Parse the id to extract secret and days
       const [secret, days, level] = JSON.parse(id);
 
@@ -106,7 +111,7 @@ window["NATIVE_GATE"] = {
   },
 
   async export_debug_pack(email) {
-    await callRpc("export_logs", [email]);
+    await callRpc("export_logs", []);
   },
 
   async get_debug_pack() {
@@ -124,6 +129,10 @@ window["NATIVE_GATE"] = {
       return null
     }
   },
+
+  async vpn_protection_status() { return await callRpc("vpn_protection_status", []); },
+
+  async open_vpn_settings() { await callRpc("open_vpn_settings", []); },
 
   async open_browser(url) {
         await callRpc("open_browser", [url]);
@@ -152,3 +161,5 @@ window["NATIVE_GATE"] = {
 };
 
 window.dispatchEvent(new Event("native_gate_ready"));
+
+})();

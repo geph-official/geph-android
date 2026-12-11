@@ -3,7 +3,7 @@ package io.geph.android
 import android.app.Activity
 import android.content.Context
 import android.os.Build
-import android.util.Log
+import io.geph.android.SafeLog as Log
 import com.google.android.play.core.review.ReviewManagerFactory
 
 fun createReviewPrompter(context: Context): ReviewPrompter =

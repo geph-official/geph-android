@@ -24,8 +24,8 @@ android {
         applicationId 'io.geph.android'
         minSdk 21
         targetSdk 36
-        versionCode 11228
-        versionName '5.9.0'
+        versionCode 11232
+        versionName '5.9.4'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         ndk {
             abiFilters 'armeabi-v7a', 'arm64-v8a'
@@ -33,12 +33,23 @@ android {
     }
 
 
+    signingConfigs {
+        production {
+            if (System.getenv("GEPH_RELEASE_STORE_FILE")) {
+                storeFile file(System.getenv("GEPH_RELEASE_STORE_FILE"))
+                storePassword System.getenv("GEPH_RELEASE_STORE_PASSWORD")
+                keyAlias System.getenv("GEPH_RELEASE_KEY_ALIAS")
+                keyPassword System.getenv("GEPH_RELEASE_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         releaseAPK {
             minifyEnabled false
             shrinkResources false
             debuggable false
-            signingConfig signingConfigs.debug
+            if (System.getenv("GEPH_RELEASE_STORE_FILE")) signingConfig signingConfigs.production
         }
 
         releasePlay {
@@ -71,6 +82,8 @@ android {
 }
 
 dependencies {
+    testImplementation "junit:junit:4.13.2"
+    testImplementation "org.robolectric:robolectric:4.14.1"
     implementation fileTree(include: ['*.jar'], dir: 'libs')
     implementation 'androidx.appcompat:appcompat:1.7.1'
     implementation 'com.google.android.material:material:1.13.0'
@@ -87,8 +100,6 @@ dependencies {
     implementation 'org.yaml:snakeyaml:2.2'
     implementation 'androidx.browser:browser:1.8.0'
     implementation 'com.frybits.harmony:harmony:1.1.6'
-    releasePlayImplementation(platform("com.google.firebase:firebase-bom:32.7.1"))
-    releasePlayImplementation "com.google.firebase:firebase-analytics"
     releasePlayImplementation 'com.google.android.play:review:2.0.2'
 }
 

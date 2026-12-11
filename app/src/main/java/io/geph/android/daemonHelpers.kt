@@ -1,7 +1,7 @@
 package io.geph.android
 
 import android.content.Context
-import android.util.Log
+import io.geph.android.SafeLog as Log
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
@@ -90,7 +90,6 @@ data class DaemonArgs(
             }
             put("cache", ctx.filesDir.toString() + "/cache_" + secret)
             putJsonObject("credentials") {
-                Log.e("SECRET", secret)
                 put("secret", secret)
             }
         }

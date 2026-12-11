@@ -7,7 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import android.util.Log
+import io.geph.android.SafeLog as Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.FileProvider
 import com.vdurmont.semver4j.Semver

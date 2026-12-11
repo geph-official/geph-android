@@ -17,7 +17,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
-import android.util.Log
+import io.geph.android.SafeLog as Log
 import android.view.MotionEvent
 import android.view.View.OVER_SCROLL_NEVER
 import android.webkit.*
@@ -54,6 +54,8 @@ class MainActivity : AppCompatActivity() {
     // -------------------------------------------------------------------
     private var mWebView: WebView? = null
     private var vpnReceiver: Receiver? = null
+    @Volatile private var pageGeneration = 0L
+    @Volatile private var bridgeReady = false
 
     // Current daemon configuration
     private var daemonArgs: DaemonArgs? = null
@@ -147,6 +149,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (bridgeReady) mWebView?.evaluateJavascript("window.dispatchEvent(new Event('vpn_protection_changed'))", null)
         if (isServiceRunning) {
             val intent = intent
             if (intent != null && intent.action == ACTION_STOP_VPN_SERVICE) {
@@ -162,6 +165,8 @@ class MainActivity : AppCompatActivity() {
         vpnReceiver?.let(::unregisterReceiver)
         fallbackDaemon?.stopDaemon()
         fallbackDaemon = null
+        bridgeReady = false
+        pageGeneration++
         mWebView?.removeJavascriptInterface("Android")
         mWebView?.destroy()
         mWebView = null
@@ -179,7 +184,10 @@ class MainActivity : AppCompatActivity() {
         val wview = mWebView!!
         wview.settings.javaScriptEnabled = true
         wview.settings.domStorageEnabled = true
-        wview.settings.javaScriptCanOpenWindowsAutomatically = true
+        wview.settings.javaScriptCanOpenWindowsAutomatically = false
+        wview.settings.allowFileAccess = false
+        wview.settings.allowContentAccess = false
+        wview.settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         wview.settings.setSupportMultipleWindows(false)
         wview.settings.setSupportZoom(false)
         wview.settings.builtInZoomControls = false
@@ -206,39 +214,42 @@ class MainActivity : AppCompatActivity() {
                         if (request == null) {
                             throw RuntimeException("request is null")
                         }
-                        val resp = assetLoader.shouldInterceptRequest(request.url)
-                        if (request.url.toString().endsWith("js")) {
-                            resp?.setMimeType("text/javascript")
+                        if (request.method != "GET" || !WebSecurity.isAsset(request.url)) return WebSecurity.blocked()
+                        val resp = assetLoader.shouldInterceptRequest(request.url) ?: return WebSecurity.blocked()
+                        if (request.url.path?.endsWith(".js") == true) resp.mimeType = "text/javascript"
+                        if (request.url.path == "/htmlbuild/index.html") {
+                            val html = resp.data.bufferedReader().use { it.readText() }
+                            val secured = html.replace("<head>", "<head><script src=\"/init.js\"></script>")
+                            resp.data = secured.byteInputStream()
+                            resp.responseHeaders = mapOf("Content-Security-Policy" to WebSecurity.contentPolicy(secured))
                         }
                         return resp
                     }
 
-                    override fun onPageFinished(view: WebView?, url: String?) {
-                        super.onPageFinished(view, url)
-                        val initJsString =
-                                application.assets.open("init.js").bufferedReader().use {
-                                    it.readText()
-                                }
-                        wview.evaluateJavascript(initJsString, null)
+                    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                        pageGeneration++
+                        bridgeReady = url != null && WebSecurity.isDocument(Uri.parse(url))
+                        if (!bridgeReady) {
+                            view?.stopLoading()
+                            view?.removeJavascriptInterface("Android")
+                        }
                     }
 
-                    override fun shouldOverrideUrlLoading(
-                            view: WebView,
-                            request: WebResourceRequest
-                    ): Boolean {
-                        val url = request.url.toString()
-                        Log.e(TAG, url)
-                        return if (url.contains("appassets.androidplatform.net")) {
-                            false
-                        } else {
-                            val i = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                            startActivity(i)
-                            true
-                        }
+                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                        if (request.isForMainFrame && WebSecurity.isDocument(request.url)) return false
+                        if (request.isForMainFrame && request.hasGesture()) openExternal(request.url.toString())
+                        return true
+                    }
+
+                    @Suppress("DEPRECATION")
+                    override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean {
+                        if (WebSecurity.isDocument(Uri.parse(url))) return false
+                        openExternal(url)
+                        return true
                     }
                 }
 
-        wview.addJavascriptInterface(this, "Android")
+        wview.addJavascriptInterface(NativeBridge(), "Android")
         wview.loadUrl("https://appassets.androidplatform.net/htmlbuild/index.html")
     }
 
@@ -291,41 +302,36 @@ class MainActivity : AppCompatActivity() {
     // -------------------------------------------------------------------
     // JavaScript interface: dispatch calls from WebView to Kotlin
     // -------------------------------------------------------------------
-    @JavascriptInterface
-    fun jsVersion(): String {
-        return BuildConfig.VERSION_NAME
-    }
-
-    @JavascriptInterface
-    fun jsHasPlay(): String {
-        return try {
-            application.packageManager.getPackageInfo("com.android.vending", 0)
+    inner class NativeBridge {
+        @JavascriptInterface fun jsVersion(): String = BuildConfig.VERSION_NAME
+        @JavascriptInterface fun jsHasPlay(): String = runCatching {
+            packageManager.getPackageInfo("com.android.vending", 0)
             "true"
-        } catch (e: Exception) {
-            "false"
-        }
-    }
+        }.getOrDefault("false")
 
-    @JavascriptInterface
-    fun callRpc(verb: String, jsonArgs: String, cback: String) {
-        val wbview = mWebView!!
-        thread {
-            try {
-                val result = callRpcInner(verb, jsonArgs)
+        @JavascriptInterface
+        fun callRpc(verb: String, jsonArgs: String, requestId: String) {
+            if (!bridgeReady || !requestId.matches(Regex("[0-9]{1,15}")) || jsonArgs.length > 1_048_576) return
+            val generation = pageGeneration
+            val wbview = mWebView ?: return
+            thread {
+                val outcome = runCatching { callRpcInner(verb, jsonArgs) }
                 runOnUiThread {
+                    if (mWebView !== wbview || !bridgeReady || pageGeneration != generation) return@runOnUiThread
+                    val payload = outcome.getOrNull() ?: "Native operation failed"
                     wbview.evaluateJavascript(
-                            "$cback[0](${quoteJavaScriptString(result)})",
-                            null
-                    )
-                }
-            } catch (e: Exception) {
-                runOnUiThread {
-                    wbview.evaluateJavascript(
-                            "$cback[1](${quoteJavaScriptString(e.message ?: e.toString())})",
-                            null
+                        "window.__nativeReply(${JSONObject.quote(requestId)},${outcome.isSuccess},${quoteJavaScriptString(payload)})", null
                     )
                 }
             }
+        }
+    }
+
+    private fun openExternal(url: String) {
+        val uri = Uri.parse(url)
+        if (!WebSecurity.isExternal(uri)) return
+        runCatching { CustomTabsIntent.Builder().build().launchUrl(this, uri) }.onFailure {
+            Toast.makeText(this, R.string.browser_unavailable, Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -340,7 +346,9 @@ class MainActivity : AppCompatActivity() {
     // -------------------------------------------------------------------
     fun callRpcInner(verb: String?, jsonArgs: String?): String {
         val args = JSONArray(jsonArgs)
-        Log.e(TAG, verb!!)
+        require(verb in setOf("start_daemon", "restart_daemon", "stop_daemon", "daemon_rpc", "get_app_list", "get_lan_addresses", "set_exit_constraint", "get_app_icon", "export_logs", "get_debug_logs", "open_browser", "open_vpn_settings", "vpn_protection_status"))
+        val expected = if (verb in setOf("start_daemon", "restart_daemon", "daemon_rpc", "set_exit_constraint", "get_app_icon", "open_browser")) 1 else 0
+        require(args.length() == expected)
         when (verb) {
             "start_daemon" -> {
                 // Create daemon args and start VPN service
@@ -358,7 +366,6 @@ class MainActivity : AppCompatActivity() {
             }
             "daemon_rpc" -> {
                 val command = args.getString(0)
-                Log.d(TAG, "daemon rpc: ${command}")
                 val response = try {
                     localSocketRpc(TunnelManager.vpnControlSockPath(applicationContext), command)
                 } catch (e: Exception) {
@@ -393,11 +400,31 @@ class MainActivity : AppCompatActivity() {
                 return JSONObject.quote(collectDebugLogs())
             }
             "open_browser" -> {
-                Log.d(TAG, "open browser")
                 val url = args.getString(0)
+                require(WebSecurity.isExternal(Uri.parse(url)))
+                runOnUiThread { openExternal(url) }
+                return "null"
+            }
+            "vpn_protection_status" -> {
+                val result = java.util.concurrent.atomic.AtomicReference("{\"always_on\":null,\"lockdown\":null}")
+                val done = java.util.concurrent.CountDownLatch(1)
+                val receiver = object : android.os.ResultReceiver(Handler(Looper.getMainLooper())) {
+                    override fun onReceiveResult(code: Int, data: Bundle?) {
+                        if (data != null && data.containsKey("always_on")) {
+                            result.set(JSONObject().put("always_on", data.getBoolean("always_on"))
+                                .put("lockdown", data.getBoolean("lockdown")).toString())
+                        }
+                        done.countDown()
+                    }
+                }
+                sendBroadcast(Intent(TunnelVpnService.ACTION_QUERY_PROTECTION).setPackage(packageName).putExtra("receiver", receiver))
+                done.await(2, java.util.concurrent.TimeUnit.SECONDS)
+                return result.get()
+            }
+            "open_vpn_settings" -> {
                 runOnUiThread {
-                    val customTabsIntent = CustomTabsIntent.Builder().build()
-                    customTabsIntent.launchUrl(this, Uri.parse(url))
+                    runCatching { startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS)) }
+                        .onFailure { Toast.makeText(this, R.string.vpn_settings_unavailable, Toast.LENGTH_SHORT).show() }
                 }
                 return "null"
             }
@@ -832,12 +859,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun collectDebugLogs(): String {
         return runCatching {
-            val process = ProcessBuilder("logcat", "-d")
+            val process = ProcessBuilder("logcat", "-d", "-v", "brief", "GephDaemon:D", "MainActivity:D", "TunnelVpnService:D", "TunnelManager:D", "Bridge:I", "*:S")
                 .redirectErrorStream(true)
                 .start()
-            process.inputStream.bufferedReader().use { it.readText() }
-        }.getOrElse { error ->
-            "Error: ${error.message}"
+            process.inputStream.bufferedReader().use { reader ->
+                reader.lineSequence().map(Log::redact).joinToString("\n")
+            }
+        }.getOrElse {
+            "Unable to collect diagnostics"
         }
     }
 

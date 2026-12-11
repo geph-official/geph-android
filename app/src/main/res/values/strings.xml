@@ -1,4 +1,6 @@
 <resources>
     <string name="app_name">Geph</string>
     <string name="notification_label">Geph</string>
+    <string name="browser_unavailable">No browser is available to open this link.</string>
+    <string name="vpn_settings_unavailable">VPN settings are unavailable on this device.</string>
 </resources>

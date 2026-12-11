@@ -13,7 +13,7 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.system.Os
-import android.util.Log
+import io.geph.android.SafeLog as Log
 import androidx.core.app.NotificationCompat
 import com.frybits.harmony.getHarmonySharedPreferences
 import io.geph.android.DaemonArgs

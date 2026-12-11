@@ -2,7 +2,7 @@ package io.geph.android
 
 import android.content.Context
 import android.os.Build
-import android.util.Log
+import io.geph.android.SafeLog as Log
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import java.io.File
@@ -64,7 +64,7 @@ class GephDaemon(
 
     init {
         val configString = Json.encodeToString(JsonObject.serializer(), config)
-        Log.d("GephDaemon", "starting with $config")
+        Log.d("GephDaemon", "Starting engine")
         configFile = File.createTempFile("geph_config_", ".json", context.cacheDir).apply {
             deleteOnExit()
         }
@@ -103,7 +103,7 @@ class GephDaemon(
                 try {
                     var line: String?
                     while (errorReader.readLine().also { line = it } != null) {
-                        Log.d("GephDaemon", stripAnsi(line!!))
+                        Log.d("GephDaemon", Log.redact(stripAnsi(line!!)))
                     }
                 } catch (e: Exception) {
                     Log.d("GephDaemon", "exited with $e")
