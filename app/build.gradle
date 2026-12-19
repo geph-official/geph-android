@@ -24,8 +24,8 @@ android {
         applicationId 'io.geph.android'
         minSdk 21
         targetSdk 36
-        versionCode 11232
-        versionName '5.9.4'
+        versionCode 11233
+        versionName '5.9.5'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         ndk {
             abiFilters 'armeabi-v7a', 'arm64-v8a'
